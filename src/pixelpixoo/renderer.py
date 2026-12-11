@@ -250,6 +250,47 @@ def draw_label_bar(
         draw_text(img, text, 2, y, color, tiny=tiny, spacing=spacing)
 
 
+def begin_screen(
+    theme: object,
+    label: str,
+    accent: Color = CYAN,
+    *,
+    bg: Color = BLACK,
+) -> tuple[Image.Image, int]:
+    """Create a 64×64 canvas with a label bar; return ``(img, body_y)``.
+
+    ``theme`` is a :class:`~pixelpixoo.theme.Theme`-like object with
+    ``header_h`` and ``use_tiny_font``.
+    """
+    header_h = int(getattr(theme, "header_h", 9))
+    tiny = bool(getattr(theme, "use_tiny_font", False))
+    img = new_canvas(bg)
+    draw_label_bar(img, label, accent, height=header_h, tiny=tiny)
+    return img, header_h + 2
+
+
+def draw_hero(
+    img: Image.Image,
+    text: str,
+    y: int,
+    color: Color,
+    theme: object,
+    *,
+    max_width: int = 60,
+) -> int:
+    """Draw scaled centered hero text; return the next y cursor."""
+    prefer = int(getattr(theme, "hero", 2))
+    tiny = bool(getattr(theme, "use_tiny_font", False))
+    spacing = int(getattr(theme, "spacing", 1))
+    line_gap = int(getattr(theme, "line_gap", 1))
+    scale = fit_scale(text, max_width, prefer=prefer, tiny=tiny)
+    draw_centered(
+        img, text, y, color, scale=scale, tiny=tiny, spacing=spacing
+    )
+    glyph_h = 5 if tiny else 7
+    return y + glyph_h * scale + line_gap
+
+
 def fill_rect(
     img: Image.Image, x: int, y: int, w: int, h: int, color: Color
 ) -> None:

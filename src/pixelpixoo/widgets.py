@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from datetime import date, datetime
-from zoneinfo import ZoneInfo
+from datetime import date
 
 import httpx
 from PIL import Image, ImageDraw
@@ -23,20 +22,18 @@ from pixelpixoo.renderer import (
     hex_to_rgb,
     text_width,
 )
+from pixelpixoo.schedule import DEFAULT_TZ
 from pixelpixoo.screens.bins import (
     BinDue,
     _parse_anchor,
     format_bin_lines,
-    local_today,
     upcoming_dues,
 )
 from pixelpixoo.screens.f1 import (
-    _countdown,
-    _when_short,
+    fetch_next_race,
     filter_sessions,
     race_title,
 )
-from pixelpixoo.screens.f1 import _fetch as _fetch_f1
 from pixelpixoo.screens.sensibo import fetch_snapshot, resolve_devices
 from pixelpixoo.screens.traffic import _eta_baseline, _eta_color, _fetch_route
 from pixelpixoo.screens.weather import (
@@ -48,13 +45,17 @@ from pixelpixoo.screens.weather import (
 )
 from pixelpixoo.screens.weather import _fetch as _fetch_weather
 from pixelpixoo.theme import Theme
-from pixelpixoo.tile_draw import Rect, draw_tile_line
+from pixelpixoo.tile_draw import Rect, draw_tile_line, hard_clip, paint_status, pick_by_ref
 from pixelpixoo.timeutil import (
     compact_days,
     format_remaining_pair,
+    local_now,
+    local_today,
     parse_iso_datetime,
     remaining_seconds,
+    session_countdown,
     urgency_color,
+    when_short,
 )
 
 logger = logging.getLogger(__name__)
@@ -117,10 +118,10 @@ def paint_tile(
         elif kind == "bins":
             _paint_bins(img, rect, cfg, theme)
         else:
-            _line(img, rect, theme, f"?{kind}", RED, 0)
+            paint_status(img, rect, theme, f"?{kind}", RED)
     except Exception:
         logger.exception("Tile %s failed", tile)
-        _line(img, rect, theme, "ERR", RED, 0)
+        paint_status(img, rect, theme, "ERR", RED)
 
 
 def feature_is_on(kind: str, cfg: AppConfig) -> bool:
@@ -132,7 +133,7 @@ def feature_is_on(kind: str, cfg: AppConfig) -> bool:
     if kind == "sensibo":
         return cfg.sensibo is not None
     if kind == "f1":
-        return bool(cfg.enable_f1 and cfg.f1.enabled)
+        return bool(cfg.f1.enabled)
     if kind == "countdown":
         return bool(cfg.enable_countdown)
     if kind == "bins":
@@ -201,7 +202,7 @@ def _bins_dues(cfg: AppConfig) -> list[BinDue]:
         )
         for s in bins.streams
     ]
-    today = local_today(bins.timezone)
+    today = local_today(bins.timezone, fallback=DEFAULT_TZ)
     return upcoming_dues(
         streams,
         today,
@@ -227,16 +228,11 @@ def _paint_weather(
     img: Image.Image, rect: Rect, cfg: AppConfig, theme: Theme, http: httpx.Client
 ) -> None:
     if cfg.weather is None:
-        _line(img, rect, theme, "NO WX", DIM, 0)
+        paint_status(img, rect, theme, "NO WX")
         return
     data = _fetch_weather(cfg.weather, http)
-    try:
-        tz = ZoneInfo(cfg.weather.timezone)
-        now = datetime.now(tz)
-        today = now.date()
-    except Exception:
-        now = datetime.now()
-        today = now.date()
+    now = local_now(cfg.weather.timezone, fallback=DEFAULT_TZ)
+    today = now.date()
 
     clock = now.strftime("%H:%M")
     label_raw = cfg.weather.label.strip()[:4]
@@ -289,7 +285,7 @@ def _paint_weather(
                 )
             )
     if not pages:
-        _line(img, rect, theme, "NO WX", DIM, 0)
+        paint_status(img, rect, theme, "NO WX")
         return
 
     idx = _next_weather_page_index(len(pages))
@@ -301,9 +297,7 @@ def _paint_weather(
     line_h = theme.body_h + theme.line_gap
     yy = y + 1
 
-    top_u = top.upper()
-    while top_u and text_width(top_u, tiny=tiny, spacing=spacing) > w - 2:
-        top_u = top_u[:-1]
+    top_u = hard_clip(top.upper(), w - 2, tiny=tiny, spacing=spacing)
     draw_text(img, top_u, x + 1, yy, CYAN, tiny=tiny, spacing=spacing)
 
     if line_h < h:
@@ -314,8 +308,7 @@ def _paint_weather(
         if rain is not None:
             left = f"{left} {rain}%"
         max_w = (w - 10) if rain is not None else (w - 2)
-        while left and text_width(left, tiny=tiny, spacing=spacing) > max_w:
-            left = left[:-1]
+        left = hard_clip(left, max_w, tiny=tiny, spacing=spacing)
         cursor += draw_text(img, left, cursor, yy2, WHITE, tiny=tiny, spacing=spacing)
         if rain is not None:
             cursor += 2
@@ -326,7 +319,7 @@ def _paint_weather(
 def _paint_f1(
     img: Image.Image, rect: Rect, theme: Theme, http: httpx.Client, cfg: AppConfig
 ) -> None:
-    race = _fetch_f1(http)
+    race = fetch_next_race(http)
     f1 = cfg.f1
     sessions = filter_sessions(race, f1)
     max_title = 10 if rect[2] >= 40 else 8
@@ -336,7 +329,7 @@ def _paint_f1(
         _line(img, rect, theme, title, RED, row)
         row += 1
     if not sessions:
-        _line(img, rect, theme, "NO SESS", ORANGE, row)
+        paint_status(img, rect, theme, "NO SESS", ORANGE, row)
         return
 
     line_h = theme.body_h + theme.line_gap
@@ -350,7 +343,7 @@ def _paint_f1(
                     img,
                     rect,
                     theme,
-                    f"{sess.label} {_countdown(sess.start)}",
+                    f"{sess.label} {session_countdown(sess.start)}",
                     WHITE,
                     row,
                 )
@@ -359,7 +352,7 @@ def _paint_f1(
             row += 1
             rows_left -= 1
             if show_dt and rows_left > 0:
-                _line(img, rect, theme, _when_short(sess.start), YELLOW, row)
+                _line(img, rect, theme, when_short(sess.start), YELLOW, row)
                 row += 1
                 rows_left -= 1
                 if rows_left <= 1:
@@ -371,17 +364,17 @@ def _paint_f1(
     if rows_left <= 1 or rect[3] < 22:
         bits = [sess.label]
         if f1.show_countdown:
-            bits.append(_countdown(sess.start))
+            bits.append(session_countdown(sess.start))
         _line(img, rect, theme, " ".join(bits), CYAN, row)
         return
 
     _line(img, rect, theme, sess.label, CYAN, row)
     row += 1
     if f1.show_countdown:
-        _line(img, rect, theme, _countdown(sess.start), WHITE, row)
+        _line(img, rect, theme, session_countdown(sess.start), WHITE, row)
         row += 1
     if show_dt:
-        _line(img, rect, theme, _when_short(sess.start), YELLOW, row)
+        _line(img, rect, theme, when_short(sess.start), YELLOW, row)
 
 
 def _paint_sensibo(
@@ -394,18 +387,18 @@ def _paint_sensibo(
     ref: str,
 ) -> None:
     if cfg.sensibo is None:
-        _line(img, rect, theme, "NO AC", DIM, 0)
+        paint_status(img, rect, theme, "NO AC")
         return
     devices = resolve_devices(cfg.sensibo, http)
-    if not devices:
-        _line(img, rect, theme, "NO POD", DIM, 0)
+    picked = pick_by_ref(
+        devices,
+        ref,
+        keys=lambda pair: (pair[0], pair[1]),
+    )
+    if picked is None:
+        paint_status(img, rect, theme, "NO POD")
         return
-    label, pod_id = devices[0]
-    if ref:
-        for lab, pid in devices:
-            if ref.upper() in (lab.upper(), pid.upper()):
-                label, pod_id = lab, pid
-                break
+    label, pod_id = picked
     snap = fetch_snapshot(cfg.sensibo.api_key, pod_id, http)
     show = cfg.sensibo
     # Line 1: name · Line 2: temp + humidity
@@ -448,13 +441,14 @@ def _paint_traffic(
     ref: str,
 ) -> None:
     if cfg.traffic is None or not cfg.traffic.routes:
-        _line(img, rect, theme, "NO TR", DIM, 0)
+        paint_status(img, rect, theme, "NO TR")
         return
     routes = cfg.traffic.routes
     if ref:
-        routes = [r for r in routes if r.name.upper() == ref.upper()] or routes[:1]
+        route = pick_by_ref(routes, ref, keys=lambda r: (r.name,))
+        assert route is not None
         eta = _fetch_route(
-            routes[0],
+            route,
             cfg.traffic.api_key,
             http,
             timezone=_traffic_timezone(cfg),
@@ -493,12 +487,16 @@ def _paint_countdown(
     ref: str,
 ) -> None:
     if not cfg.countdown:
-        _line(img, rect, theme, "NO CD", DIM, 0)
+        paint_status(img, rect, theme, "NO CD")
         return
-    targets = cfg.countdown
-    if ref:
-        targets = [t for t in targets if t.label.upper() == ref.upper()] or targets[:1]
-    target = targets[0]
+    target = pick_by_ref(
+        cfg.countdown,
+        ref,
+        keys=lambda t: (t.label,),
+    )
+    if target is None:
+        paint_status(img, rect, theme, "NO CD")
+        return
     remaining = remaining_seconds(parse_iso_datetime(target.at))
     primary, _ = format_remaining_pair(remaining)
     # Compact remaining for narrow cells: "147D" instead of "147D 03H"
@@ -549,7 +547,7 @@ def default_tiles(cfg: AppConfig) -> list[str]:
         tiles.append("traffic")
     if cfg.sensibo:
         tiles.append("sensibo")
-    if cfg.enable_f1 and cfg.f1.enabled:
+    if cfg.f1.enabled:
         tiles.append("f1")
     if cfg.enable_countdown and cfg.countdown:
         tiles.append("countdown")

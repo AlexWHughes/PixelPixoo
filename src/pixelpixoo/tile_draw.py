@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Sequence
+
 from PIL import Image
 
-from pixelpixoo.renderer import draw_text, fit_scale, text_width
+from pixelpixoo.renderer import DIM, draw_text, fit_scale, text_width
 from pixelpixoo.theme import Theme
 
 Rect = tuple[int, int, int, int]  # x, y, w, h
@@ -19,6 +21,46 @@ def clip_text(
     while out and text_width(out + ".", scale=scale, tiny=tiny, spacing=spacing) > max_w:
         out = out[:-1]
     return (out + ".") if out != text else out
+
+
+def hard_clip(
+    text: str, max_w: int, *, tiny: bool, spacing: int, scale: int = 1
+) -> str:
+    """Truncate without an ellipsis (fits weather-style dense tiles)."""
+    out = text
+    while out and text_width(out, scale=scale, tiny=tiny, spacing=spacing) > max_w:
+        out = out[:-1]
+    return out
+
+
+def paint_status(
+    img: Image.Image,
+    rect: Rect,
+    theme: Theme,
+    message: str,
+    color: tuple[int, int, int] = DIM,
+    row: int = 0,
+) -> None:
+    """Paint a one-line empty/error status into a tile."""
+    draw_tile_line(img, rect, theme, message, color, row)
+
+
+def pick_by_ref[T](
+    items: Sequence[T],
+    ref: str,
+    *,
+    keys: Callable[[T], Sequence[str]],
+) -> T | None:
+    """Pick the first item matching ``ref`` (case-insensitive), else the first item."""
+    if not items:
+        return None
+    needle = ref.strip().upper()
+    if needle:
+        for item in items:
+            for key in keys(item):
+                if key and key.upper() == needle:
+                    return item
+    return items[0]
 
 
 def draw_tile_line(

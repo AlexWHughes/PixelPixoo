@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
 
 import httpx
 from PIL import Image, ImageDraw
@@ -130,9 +129,9 @@ class CompositeScreen(BaseScreen):
 
 def build_view_screens(
     cfg: AppConfig, http: httpx.Client
-) -> list[Any]:
+) -> list[CompositeScreen]:
     """Build composite screens from explicit views or auto display.layout."""
-    screens: list[Any] = []
+    screens: list[CompositeScreen] = []
     display = cfg.display
     if cfg.views:
         for view in cfg.views:

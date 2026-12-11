@@ -10,10 +10,12 @@ from typing import Any
 
 import yaml
 
+from pixelpixoo.layout_norm import parse_row_pattern
 from pixelpixoo.renderer import parse_hex_color
 from pixelpixoo.schedule import DEFAULT_TZ, ScheduleConfig, parse_schedule
 from pixelpixoo.screens.bins import LABEL_MAX as BIN_LABEL_MAX
 from pixelpixoo.screens.bins import _parse_anchor, parse_weekday
+from pixelpixoo.secrets import secret_value
 from pixelpixoo.theme import coerce_layout, coerce_text_scale, coerce_view_layout
 
 logger = logging.getLogger(__name__)
@@ -175,36 +177,29 @@ def _require(data: dict[str, Any], key: str) -> Any:
 
 
 def _secret(name: str) -> str:
-    # Local import avoids a config ↔ persist cycle at module load.
-    from pixelpixoo.persist import secret_value
-
     return secret_value(name)
 
 
-def _parse_row_pattern(raw: object) -> list[int]:
-    if raw is None:
-        return []
-    values: list[object]
-    if isinstance(raw, str):
-        values = [p.strip() for p in raw.replace("-", ",").split(",") if p.strip()]
-    elif isinstance(raw, list):
-        values = list(raw)
-    else:
-        return []
-    out: list[int] = []
-    for value in values:
-        try:
-            n = int(value)
-        except (TypeError, ValueError):
-            continue
-        if n in (1, 2):
-            out.append(n)
-    return out
+def resolve_f1_enabled(
+    raw: dict[str, Any],
+    f1_raw: dict[str, Any] | None,
+) -> bool:
+    """Canonical F1 gate is ``f1.enabled``; accept legacy top-level ``enable_f1``."""
+    if isinstance(f1_raw, dict) and "enabled" in f1_raw:
+        return bool(f1_raw["enabled"])
+    return bool(raw.get("enable_f1", True))
 
 
-def _parse_f1(raw: dict[str, Any] | None, enable_f1: bool) -> F1Config:
+def resolve_countdown_enabled(raw: dict[str, Any]) -> bool:
+    """Countdown gate: nested ``countdown.enabled`` or legacy ``enable_countdown``."""
+    countdown = raw.get("countdown")
+    if isinstance(countdown, dict) and "enabled" in countdown:
+        return bool(countdown["enabled"])
+    return bool(raw.get("enable_countdown", True))
+
+
+def _parse_f1(raw: dict[str, Any] | None, *, enabled: bool) -> F1Config:
     data = raw if isinstance(raw, dict) else {}
-    enabled = bool(data.get("enabled", enable_f1))
     sessions_raw = data.get("sessions")
     if isinstance(sessions_raw, list) and sessions_raw:
         sessions = [
@@ -226,6 +221,10 @@ def _parse_f1(raw: dict[str, Any] | None, enable_f1: bool) -> F1Config:
         show_race_name=bool(data.get("show_race_name", True)),
         show_country=bool(data.get("show_country", True)),
     )
+
+
+# Back-compat alias used by older call sites / tests
+_parse_row_pattern = parse_row_pattern
 
 
 def _parse_bins(raw: object) -> BinsConfig | None:
@@ -298,8 +297,9 @@ def load_config(path: str | Path | None = None) -> AppConfig:
     )
     rotate_seconds = float(raw.get("rotate_seconds", 18))
     brightness = int(raw.get("brightness", 80))
-    enable_f1 = bool(raw.get("enable_f1", True))
-    f1 = _parse_f1(raw.get("f1") if isinstance(raw.get("f1"), dict) else None, enable_f1)
+    f1_raw = raw.get("f1") if isinstance(raw.get("f1"), dict) else None
+    f1_enabled = resolve_f1_enabled(raw, f1_raw)
+    f1 = _parse_f1(f1_raw, enabled=f1_enabled)
 
     weather: WeatherConfig | None = None
     if weather_raw := raw.get("weather"):
@@ -343,18 +343,24 @@ def load_config(path: str | Path | None = None) -> AppConfig:
                     "traffic.routes configured but GOOGLE_MAPS_API_KEY is unset; skipping traffic"
                 )
 
-    enable_countdown = bool(raw.get("enable_countdown", True))
+    enable_countdown = resolve_countdown_enabled(raw)
     countdown: list[CountdownTarget] = []
     countdown_raw = raw.get("countdown")
-    if isinstance(countdown_raw, list):
-        for item in countdown_raw:
-            if isinstance(item, dict) and "label" in item and "at" in item:
-                countdown.append(
-                    CountdownTarget(
-                        label=str(item["label"])[:COUNTDOWN_LABEL_MAX],
-                        at=str(item["at"]),
-                    )
+    items: list[Any]
+    if isinstance(countdown_raw, dict):
+        items = list(countdown_raw.get("items") or countdown_raw.get("targets") or [])
+    elif isinstance(countdown_raw, list):
+        items = countdown_raw
+    else:
+        items = []
+    for item in items:
+        if isinstance(item, dict) and "label" in item and "at" in item:
+            countdown.append(
+                CountdownTarget(
+                    label=str(item["label"])[:COUNTDOWN_LABEL_MAX],
+                    at=str(item["at"]),
                 )
+            )
 
     bins = _parse_bins(raw.get("bins"))
 
@@ -400,7 +406,7 @@ def load_config(path: str | Path | None = None) -> AppConfig:
                 )
 
     display_raw = raw.get("display") if isinstance(raw.get("display"), dict) else {}
-    row_pattern = _parse_row_pattern(display_raw.get("row_pattern"))
+    row_pattern = parse_row_pattern(display_raw.get("row_pattern"))
     display = DisplayConfig(
         text_scale=coerce_text_scale(display_raw.get("text_scale", "normal")),
         layout=coerce_layout(display_raw.get("layout", "focus")),
@@ -424,7 +430,7 @@ def load_config(path: str | Path | None = None) -> AppConfig:
                 show_header=bool(item.get("show_header", display.show_header)),
                 show_borders=bool(item.get("show_borders", display.show_borders)),
                 tiles=[str(t).strip() for t in (item.get("tiles") or []) if str(t).strip()],
-                row_pattern=_parse_row_pattern(item.get("row_pattern")),
+                row_pattern=parse_row_pattern(item.get("row_pattern")),
             )
         )
 

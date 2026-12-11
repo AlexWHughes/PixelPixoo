@@ -6,11 +6,11 @@ License: MIT
 Requires-Python: >=3.13
 Description-Content-Type: text/markdown
 License-File: LICENSE
-Requires-Dist: httpx>=0.28.1
-Requires-Dist: Pillow>=12.3.0
-Requires-Dist: PyYAML>=6.0.3
-Requires-Dist: fastapi>=0.141.1
-Requires-Dist: uvicorn[standard]>=0.52.1
+Requires-Dist: httpx>=0.29.0
+Requires-Dist: Pillow>=13.0.0
+Requires-Dist: PyYAML>=6.0.4
+Requires-Dist: fastapi>=0.167.0
+Requires-Dist: uvicorn[standard]>=0.56.0
 Dynamic: license-file
 
 # PixelPixoo

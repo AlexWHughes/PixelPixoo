@@ -22,6 +22,18 @@ services:
       # Named volumes so GitHub clones don't need gitignored config/.env files
       - pixelpixoo_config:/config
       - pixelpixoo_preview:/preview
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/api/health', timeout=3)",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
     # Host networking can help if Docker bridge cannot reach LAN devices:
     # network_mode: host
 

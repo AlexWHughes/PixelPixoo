@@ -8,13 +8,11 @@ from PIL import Image
 
 from pixelpixoo.config import CountdownTarget
 from pixelpixoo.renderer import (
-    BLACK,
     WHITE,
+    begin_screen,
     draw_centered,
-    draw_label_bar,
+    draw_hero,
     draw_text,
-    fit_scale,
-    new_canvas,
     text_width,
 )
 from pixelpixoo.screens.base import BaseScreen
@@ -25,13 +23,6 @@ from pixelpixoo.timeutil import (
     remaining_seconds,
     urgency_color,
 )
-
-# Re-exports for widgets / callers
-_parse_target = parse_iso_datetime
-
-
-def _format_remaining(delta_seconds: float) -> tuple[str, str]:
-    return format_remaining_pair(delta_seconds)
 
 
 class CountdownScreen(BaseScreen):
@@ -57,31 +48,13 @@ class CountdownScreen(BaseScreen):
         primary, secondary = format_remaining_pair(remaining)
         accent = urgency_color(remaining, use_week_band=True)
 
-        img = new_canvas(BLACK)
         t = self.theme
-        draw_label_bar(
-            img,
-            self.target.label.upper(),
-            accent,
-            height=t.header_h,
-            tiny=t.use_tiny_font,
-        )
-        y = t.header_h + 2
+        img, y = begin_screen(t, self.target.label.upper(), accent)
         draw_centered(
             img, "UNTIL", y, WHITE, tiny=t.use_tiny_font, spacing=t.spacing
         )
         y += t.body_h + t.line_gap
-
-        scale = fit_scale(primary, 60, prefer=t.hero, tiny=t.use_tiny_font)
-        draw_centered(
-            img,
-            primary,
-            y,
-            accent,
-            scale=scale,
-            tiny=t.use_tiny_font,
-            spacing=t.spacing,
-        )
+        draw_hero(img, primary, y, accent, t)
         draw_text(
             img,
             secondary,

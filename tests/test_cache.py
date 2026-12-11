@@ -55,3 +55,50 @@ def test_set_overwrites_and_clear(monkeypatch) -> None:
     assert cache.get("k", ttl=10.0) == 2
     cache.clear()
     assert cache.get("k", ttl=10.0) is None
+
+
+def test_get_or_fetch_uses_fresh_cache(monkeypatch) -> None:
+    cache: TtlCache[str] = TtlCache()
+    calls = 0
+
+    def fetch() -> str:
+        nonlocal calls
+        calls += 1
+        return "fresh"
+
+    _clock_at(100.0, monkeypatch)
+    assert cache.get_or_fetch("k", 10.0, fetch) == "fresh"
+    _clock_at(105.0, monkeypatch)
+    assert cache.get_or_fetch("k", 10.0, fetch) == "fresh"
+    assert calls == 1
+
+
+def test_get_or_fetch_returns_stale_on_error(monkeypatch) -> None:
+    cache: TtlCache[str] = TtlCache()
+    _clock_at(100.0, monkeypatch)
+    cache.set("k", "old")
+    _clock_at(200.0, monkeypatch)
+    seen: list[tuple[str, int]] = []
+
+    def fetch() -> str:
+        raise RuntimeError("boom")
+
+    def on_stale(exc: BaseException, age: int) -> None:
+        seen.append((type(exc).__name__, age))
+
+    assert cache.get_or_fetch("k", 10.0, fetch, on_stale_error=on_stale) == "old"
+    assert seen == [("RuntimeError", 100)]
+
+
+def test_get_or_fetch_reraises_without_stale() -> None:
+    cache: TtlCache[str] = TtlCache()
+
+    def fetch() -> str:
+        raise RuntimeError("boom")
+
+    try:
+        cache.get_or_fetch("k", 10.0, fetch)
+    except RuntimeError as exc:
+        assert str(exc) == "boom"
+    else:
+        raise AssertionError("expected RuntimeError")

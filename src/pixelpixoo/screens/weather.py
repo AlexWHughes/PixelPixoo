@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import logging
-import time
 from dataclasses import dataclass, field
 from datetime import date, datetime
-from zoneinfo import ZoneInfo
 
 import httpx
 from PIL import Image, ImageDraw
@@ -28,9 +26,10 @@ from pixelpixoo.renderer import (
     new_canvas,
     set_pixel,
 )
-from pixelpixoo.schedule import WEEKDAYS_LONG, WEEKDAYS_TITLE
+from pixelpixoo.schedule import DEFAULT_TZ, WEEKDAYS_LONG, WEEKDAYS_TITLE
 from pixelpixoo.screens.base import BaseScreen
 from pixelpixoo.theme import Theme, theme_for
+from pixelpixoo.timeutil import local_today
 
 logger = logging.getLogger(__name__)
 
@@ -100,15 +99,7 @@ def upcoming_forecast_days(
 
 def _forecast_today(now: datetime, tz_name: str) -> date:
     """Map an instant to a calendar date in the configured weather timezone."""
-    try:
-        tz = ZoneInfo(tz_name)
-    except Exception:
-        if now.tzinfo is None:
-            return now.date()
-        return now.astimezone().date()
-    if now.tzinfo is None:
-        return now.replace(tzinfo=tz).date()
-    return now.astimezone(tz).date()
+    return local_today(tz_name, now=now, fallback=DEFAULT_TZ)
 
 
 def _parse_payload(data: dict) -> WeatherData:
@@ -145,11 +136,6 @@ def _parse_payload(data: dict) -> WeatherData:
 
 def _fetch(cfg: WeatherConfig, client: httpx.Client) -> WeatherData:
     key = _cache_key(cfg)
-    fresh = _weather_cache.get(key, _WEATHER_TTL_SEC)
-    if fresh is not None:
-        return fresh
-
-    entry = _weather_cache.get_entry(key)
     days = max(1, min(7, cfg.forecast_days))
     params = {
         "latitude": cfg.latitude,
@@ -162,23 +148,25 @@ def _fetch(cfg: WeatherConfig, client: httpx.Client) -> WeatherData:
         "timezone": cfg.timezone,
         "forecast_days": days,
     }
-    try:
+
+    def _load() -> WeatherData:
         response = client.get(OPEN_METEO_URL, params=params)
         response.raise_for_status()
-        weather = _parse_payload(response.json())
-    except Exception as exc:
-        if entry is not None:
-            age = int(time.monotonic() - entry[0])
-            logger.warning(
-                "Weather fetch failed (%s); using cached data (%ds old)",
-                exc,
-                age,
-            )
-            return entry[1]
-        raise
+        return _parse_payload(response.json())
 
-    _weather_cache.set(key, weather)
-    return weather
+    def _on_stale(exc: BaseException, age: int) -> None:
+        logger.warning(
+            "Weather fetch failed (%s); using cached data (%ds old)",
+            exc,
+            age,
+        )
+
+    return _weather_cache.get_or_fetch(
+        key,
+        _WEATHER_TTL_SEC,
+        _load,
+        on_stale_error=_on_stale,
+    )
 
 
 def _code_label(code: int) -> str:
@@ -386,13 +374,9 @@ class WeatherScreen(BaseScreen):
             y += t.body_h + t.line_gap + 1
 
         if self.cfg.show_forecast and data.forecast:
-            if now is not None:
-                today = _forecast_today(now, self.cfg.timezone)
-            else:
-                try:
-                    today = datetime.now(ZoneInfo(self.cfg.timezone)).date()
-                except Exception:
-                    today = datetime.now().date()
+            today = _forecast_today(now, self.cfg.timezone) if now is not None else local_today(
+                self.cfg.timezone, fallback=DEFAULT_TZ
+            )
             days = upcoming_forecast_days(
                 data.forecast,
                 today,

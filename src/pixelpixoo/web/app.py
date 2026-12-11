@@ -54,7 +54,15 @@ def favicon() -> Response:
 
 @app.get("/api/health")
 def health() -> dict[str, Any]:
-    return {"ok": True, "service": "pixelpixoo"}
+    status = runtime.status_dict()
+    return {
+        "ok": True,
+        "service": "pixelpixoo",
+        "running": bool(status.get("running")),
+        "last_error": status.get("last_error"),
+        "last_push_at": status.get("last_push_at"),
+        "screen_count": status.get("screen_count", 0),
+    }
 
 
 @app.get("/api/status")

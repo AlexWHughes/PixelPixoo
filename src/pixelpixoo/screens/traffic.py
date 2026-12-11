@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import datetime
-from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import httpx
 from PIL import Image
@@ -13,21 +11,20 @@ from PIL import Image
 from pixelpixoo.cache import TtlCache
 from pixelpixoo.config import TrafficConfig, TrafficRoute
 from pixelpixoo.renderer import (
-    BLACK,
     CYAN,
     GREEN,
     ORANGE,
     RED,
     WHITE,
+    begin_screen,
     draw_centered,
-    draw_label_bar,
+    draw_hero,
     draw_text,
-    fit_scale,
-    new_canvas,
 )
 from pixelpixoo.schedule import DEFAULT_TZ
 from pixelpixoo.screens.base import BaseScreen
 from pixelpixoo.theme import Theme, theme_for
+from pixelpixoo.timeutil import local_now
 
 logger = logging.getLogger(__name__)
 
@@ -74,10 +71,7 @@ def _record_traffic_sample(key: str, traffic_min: int) -> None:
 
 
 def _traffic_ttl_seconds(tz_name: str = DEFAULT_TZ) -> float:
-    try:
-        now = datetime.now(ZoneInfo(tz_name))
-    except (ZoneInfoNotFoundError, ValueError):
-        now = datetime.now(ZoneInfo(DEFAULT_TZ))
+    now = local_now(tz_name, fallback=DEFAULT_TZ)
     if _TRAFFIC_DAY_START_HOUR <= now.hour < _TRAFFIC_DAY_END_HOUR:
         return float(_TRAFFIC_TTL_DAY_SEC)
     return float(_TRAFFIC_TTL_NIGHT_SEC)
@@ -95,52 +89,53 @@ def _fetch_route(
 
     key = _cache_key(route)
     ttl = _traffic_ttl_seconds(timezone)
-    cached = _route_cache.get(key, ttl)
-    if cached is not None:
-        return cached
 
-    params = {
-        "origin": route.origin,
-        "destination": route.destination,
-        "mode": "driving",
-        "departure_time": "now",
-        "traffic_model": "best_guess",
-        "key": api_key,
-    }
-    response = client.get(DIRECTIONS_URL, params=params)
-    response.raise_for_status()
-    payload = response.json()
-    status = payload.get("status")
-    if status != "OK":
-        raise RuntimeError(f"Directions status={status}: {payload.get('error_message')}")
-    leg = payload["routes"][0]["legs"][0]
-    duration = int(leg["duration"]["value"])
-    traffic = (
-        int(leg["duration_in_traffic"]["value"])
-        if "duration_in_traffic" in leg
-        else duration
-    )
-    summary = str(payload["routes"][0].get("summary", ""))
-    traffic_min = max(1, round(traffic / 60))
-    # Compare against prior samples only, then record this refresh
-    avg_min = _rolling_avg_min(key)
-    eta = RouteEta(
-        name=route.name,
-        duration_traffic_min=traffic_min,
-        duration_min=max(1, round(duration / 60)),
-        summary=summary,
-        avg_traffic_min=avg_min,
-    )
-    _record_traffic_sample(key, traffic_min)
-    _route_cache.set(key, eta)
-    logger.debug(
-        "Traffic refresh %s → %sm (avg %s, ttl %.0fs)",
-        route.name,
-        eta.duration_traffic_min,
-        eta.avg_traffic_min,
-        ttl,
-    )
-    return eta
+    def _load() -> RouteEta:
+        params = {
+            "origin": route.origin,
+            "destination": route.destination,
+            "mode": "driving",
+            "departure_time": "now",
+            "traffic_model": "best_guess",
+            "key": api_key,
+        }
+        response = client.get(DIRECTIONS_URL, params=params)
+        response.raise_for_status()
+        payload = response.json()
+        status = payload.get("status")
+        if status != "OK":
+            raise RuntimeError(
+                f"Directions status={status}: {payload.get('error_message')}"
+            )
+        leg = payload["routes"][0]["legs"][0]
+        duration = int(leg["duration"]["value"])
+        traffic = (
+            int(leg["duration_in_traffic"]["value"])
+            if "duration_in_traffic" in leg
+            else duration
+        )
+        summary = str(payload["routes"][0].get("summary", ""))
+        traffic_min = max(1, round(traffic / 60))
+        # Compare against prior samples only, then record this refresh
+        avg_min = _rolling_avg_min(key)
+        eta = RouteEta(
+            name=route.name,
+            duration_traffic_min=traffic_min,
+            duration_min=max(1, round(duration / 60)),
+            summary=summary,
+            avg_traffic_min=avg_min,
+        )
+        _record_traffic_sample(key, traffic_min)
+        logger.debug(
+            "Traffic refresh %s → %sm (avg %s, ttl %.0fs)",
+            route.name,
+            eta.duration_traffic_min,
+            eta.avg_traffic_min,
+            ttl,
+        )
+        return eta
+
+    return _route_cache.get_or_fetch(key, ttl, _load)
 
 
 def _eta_baseline(eta: RouteEta) -> int:
@@ -192,11 +187,7 @@ class TrafficScreen(BaseScreen):
 
     def _paint(self, eta: RouteEta) -> Image.Image:
         t = self.theme
-        img = new_canvas(BLACK)
-        draw_label_bar(
-            img, "TRAFFIC", CYAN, height=t.header_h, tiny=t.use_tiny_font
-        )
-        y = t.header_h + 2
+        img, y = begin_screen(t, "TRAFFIC", CYAN)
         draw_centered(
             img,
             eta.name.upper()[:10],
@@ -210,17 +201,7 @@ class TrafficScreen(BaseScreen):
         minutes = f"{eta.duration_traffic_min}M"
         baseline = _eta_baseline(eta)
         color = _eta_color(eta.duration_traffic_min, baseline)
-        scale = fit_scale(minutes, 60, prefer=t.hero, tiny=t.use_tiny_font)
-        draw_centered(
-            img,
-            minutes,
-            y,
-            color,
-            scale=scale,
-            tiny=t.use_tiny_font,
-            spacing=t.spacing,
-        )
-        y += (7 * scale if not t.use_tiny_font else 5) + t.line_gap
+        y = draw_hero(img, minutes, y, color, t)
 
         delay = eta.duration_traffic_min - baseline
         vs = "AVG" if eta.avg_traffic_min is not None else "TYP"
