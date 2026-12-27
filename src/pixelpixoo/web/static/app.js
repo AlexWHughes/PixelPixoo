@@ -358,7 +358,7 @@ function fillConfig(cfg) {
   form.rotate_seconds.value = cfg.rotate_seconds ?? 18;
   form.preview_mode.checked = !!cfg.preview_mode;
   form.preview_dir.value = cfg.preview_dir || "/preview";
-  form.enable_f1.checked = cfg.f1?.enabled !== false && !!cfg.enable_f1;
+  form.enable_f1.checked = cfg.f1?.enabled !== false;
 
   const scale = cfg.display?.text_scale || "normal";
   const layout = cfg.display?.layout || "focus";
@@ -413,7 +413,7 @@ function fillConfig(cfg) {
   form.sensibo_show_target.checked = cfg.sensibo?.show_target !== false;
   form.sensibo_show_room.checked = cfg.sensibo?.show_room !== false;
 
-  form.enable_f1.checked = cfg.f1?.enabled !== false && !!cfg.enable_f1;
+  form.enable_f1.checked = cfg.f1?.enabled !== false;
   form.f1_mode.value = cfg.f1?.mode || "next";
   form.f1_show_countdown.checked = cfg.f1?.show_countdown !== false;
   form.f1_show_datetime.checked = cfg.f1?.show_datetime !== false;
@@ -518,7 +518,7 @@ function collectPayload() {
     rotate_seconds: Number(form.rotate_seconds.value),
     preview_mode: form.preview_mode.checked,
     preview_dir: form.preview_dir.value.trim() || "/preview",
-    enable_f1: form.enable_f1.checked,
+    enable_f1: form.enable_f1.checked, // legacy mirror of f1.enabled
     enable_countdown: form.countdown_enabled.checked,
     f1: {
       enabled: form.enable_f1.checked,

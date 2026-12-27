@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
-from zoneinfo import ZoneInfo
+from datetime import date, timedelta
 
 from pixelpixoo.schedule import DAY_ALIASES, DEFAULT_TZ, WEEKDAYS_SHORT
+from pixelpixoo.timeutil import local_today as _local_today
 
 LABEL_MAX = 12
 
@@ -189,17 +189,14 @@ def format_bin_lines(dues: list[BinDue]) -> tuple[str, str, int]:
 
 
 def local_today(timezone: str) -> date:
-    try:
-        tz = ZoneInfo(timezone)
-    except Exception:
-        tz = ZoneInfo(DEFAULT_TZ)
-    return datetime.now(tz).date()
+    return _local_today(timezone, fallback=DEFAULT_TZ)
 
 
 __all__ = [
-    "BinDue",
     "LABEL_MAX",
     "WEEKDAYS_SHORT",
+    "BinDue",
+    "_parse_anchor",
     "format_bin_lines",
     "local_today",
     "next_due_for_stream",
@@ -207,5 +204,4 @@ __all__ = [
     "put_out_weekday",
     "upcoming_dues",
     "when_phrase",
-    "_parse_anchor",
 ]

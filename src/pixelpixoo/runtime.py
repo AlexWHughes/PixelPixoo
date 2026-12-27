@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import contextlib
 import io
 import logging
 import os
 import threading
 import time
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -24,6 +25,7 @@ from pixelpixoo.pixoo_client import (
 )
 from pixelpixoo.presence import evaluate_display
 from pixelpixoo.renderer import error_frame
+from pixelpixoo.screens import Screen
 from pixelpixoo.screens.composite import build_view_screens
 from pixelpixoo.screens.countdown import CountdownScreen
 from pixelpixoo.screens.f1 import F1Screen
@@ -39,20 +41,20 @@ def _pixoo_client(cfg: AppConfig, *, timeout: float = 10.0) -> PixooClient:
     return PixooClient(require_lan_ipv4(cfg.pixoo_ip), timeout=timeout)
 
 
-def build_screens(cfg: AppConfig, http: httpx.Client) -> list[Any]:
+def build_screens(cfg: AppConfig, http: httpx.Client) -> list[Screen]:
     # Explicit custom views always win
     if cfg.views:
-        return build_view_screens(cfg, http)
+        return list(build_view_screens(cfg, http))
 
     # Auto composite layouts
     if cfg.display.layout != "focus":
         composite = build_view_screens(cfg, http)
         if composite:
-            return composite
+            return list(composite)
 
     theme = theme_for(cfg.display.text_scale)
     traffic_tz = resolve_app_timezone(cfg)
-    screens: list[Any] = []
+    screens: list[Screen] = []
     if cfg.weather is not None:
         screens.append(WeatherScreen(cfg.weather, client=http, theme=theme))
     if cfg.traffic is not None:
@@ -68,7 +70,7 @@ def build_screens(cfg: AppConfig, http: httpx.Client) -> list[Any]:
             )
     if cfg.sensibo is not None:
         screens.extend(build_sensibo_screens(cfg.sensibo, http, theme=theme))
-    if cfg.enable_f1 and cfg.f1.enabled:
+    if cfg.f1.enabled:
         screens.append(F1Screen(client=http, theme=theme, cfg=cfg.f1))
     if cfg.enable_countdown:
         for target in cfg.countdown:
@@ -177,12 +179,10 @@ class PixelRuntime:
         cfg = self._cfg or load_config()
         with httpx.Client(timeout=20.0) as http:
             screens = build_screens(cfg, http)
-            match = next((s for s in screens if getattr(s, "name", "") == name), None)
+            match = next((s for s in screens if s.name == name), None)
             if match is None and screens:
                 # allow partial match e.g. sensibo:BED
-                match = next(
-                    (s for s in screens if name in getattr(s, "name", "")), None
-                )
+                match = next((s for s in screens if name in s.name), None)
             if match is None:
                 raise KeyError(f"Unknown screen: {name}")
             frame = match.render()
@@ -193,7 +193,7 @@ class PixelRuntime:
         out: dict[str, bytes] = {}
         with httpx.Client(timeout=20.0) as http:
             for screen in build_screens(cfg, http):
-                name = getattr(screen, "name", "screen")
+                name = screen.name
                 try:
                     frame = screen.render()
                     out[name] = _png_bytes(frame, scale=scale)
@@ -260,7 +260,7 @@ class PixelRuntime:
     def _loop(self) -> None:
         self._update_status(
             running=True,
-            started_at=datetime.now(timezone.utc).isoformat(),
+            started_at=datetime.now(UTC).isoformat(),
             last_error=None,
         )
         http = httpx.Client(timeout=20.0)
@@ -293,11 +293,15 @@ class PixelRuntime:
                             except ValueError as exc:
                                 logger.error("Invalid Pixoo IP: %s", exc)
                                 self._update_status(last_error=str(exc))
-                        if pixoo is not None and not screen_was_off and cfg.schedule.outside == "off":
+                        outside_off = cfg.schedule.outside == "off"
+                        if pixoo is not None and not screen_was_off and outside_off:
                             try:
                                 pixoo.set_screen(False)
                                 screen_was_off = True
-                                logger.info("Display inactive (%s) — Pixoo screen off", decision.reason)
+                                logger.info(
+                                    "Display inactive (%s) — Pixoo screen off",
+                                    decision.reason,
+                                )
                             except Exception:
                                 logger.exception("Failed to turn Pixoo screen off")
                     self._interruptible_sleep(min(60.0, max(15.0, cfg.rotate_seconds)))
@@ -317,17 +321,15 @@ class PixelRuntime:
                     for screen in screens:
                         close = getattr(screen, "close", None)
                         if callable(close):
-                            try:
+                            with contextlib.suppress(Exception):
                                 close()
-                            except Exception:
-                                pass
                     if pixoo is not None:
                         pixoo.close()
                         pixoo = None
                         screen_was_off = False
 
                     screens = build_screens(cfg, http)
-                    names = [getattr(s, "name", "?") for s in screens]
+                    names = [s.name for s in screens]
                     with self._lock:
                         self._last_pushed = None
                     self._update_status(
@@ -364,7 +366,7 @@ class PixelRuntime:
 
                 screen = screens[index % len(screens)]
                 index += 1
-                name = getattr(screen, "name", "?")
+                name = screen.name
                 self._update_status(current_screen=name)
 
                 try:
@@ -395,7 +397,7 @@ class PixelRuntime:
                         self._last_pushed = frame.copy()
                     self._update_status(
                         last_screen=name,
-                        last_push_at=datetime.now(timezone.utc).isoformat(),
+                        last_push_at=datetime.now(UTC).isoformat(),
                         pushes=self._status.pushes + 1,
                         last_error=None,
                     )
@@ -418,10 +420,8 @@ class PixelRuntime:
             for screen in screens:
                 close = getattr(screen, "close", None)
                 if callable(close):
-                    try:
+                    with contextlib.suppress(Exception):
                         close()
-                    except Exception:
-                        pass
             self._update_status(running=False, current_screen=None)
 
     def _push_crossfade(

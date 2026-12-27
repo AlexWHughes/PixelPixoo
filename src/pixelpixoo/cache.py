@@ -3,12 +3,10 @@
 from __future__ import annotations
 
 import time
-from typing import Generic, TypeVar
-
-T = TypeVar("T")
+from collections.abc import Callable
 
 
-class TtlCache(Generic[T]):
+class TtlCache[T]:
     """In-memory cache keyed by string with monotonic TTL."""
 
     def __init__(self) -> None:
@@ -35,3 +33,35 @@ class TtlCache(Generic[T]):
 
     def clear(self) -> None:
         self._store.clear()
+
+    def get_or_fetch(
+        self,
+        key: str,
+        ttl: float,
+        fetch: Callable[[], T],
+        *,
+        allow_stale_on_error: bool = True,
+        on_stale_error: Callable[[BaseException, int], None] | None = None,
+    ) -> T:
+        """Return a fresh cached value, otherwise call ``fetch`` and store it.
+
+        When ``allow_stale_on_error`` is true and ``fetch`` raises, return any
+        previously stored value (even if past TTL). Optional ``on_stale_error``
+        receives ``(exc, age_seconds)`` before the stale value is returned.
+        """
+        fresh = self.get(key, ttl)
+        if fresh is not None:
+            return fresh
+        try:
+            value = fetch()
+        except Exception as exc:
+            if allow_stale_on_error:
+                entry = self.get_entry(key)
+                if entry is not None:
+                    age = int(time.monotonic() - entry[0])
+                    if on_stale_error is not None:
+                        on_stale_error(exc, age)
+                    return entry[1]
+            raise
+        self.set(key, value)
+        return value

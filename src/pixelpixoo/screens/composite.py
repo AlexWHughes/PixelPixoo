@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-from typing import Any
 
 import httpx
 from PIL import Image, ImageDraw
@@ -94,7 +93,7 @@ class CompositeScreen(BaseScreen):
     ) -> None:
         borders = self.view.show_borders
         draw = ImageDraw.Draw(img)
-        for rect, tile in zip(rects, tiles):
+        for rect, tile in zip(rects, tiles, strict=False):
             paint_tile(
                 img, rect, tile, self.cfg, theme, self._client, outline=borders
             )
@@ -130,9 +129,9 @@ class CompositeScreen(BaseScreen):
 
 def build_view_screens(
     cfg: AppConfig, http: httpx.Client
-) -> list[Any]:
+) -> list[CompositeScreen]:
     """Build composite screens from explicit views or auto display.layout."""
-    screens: list[Any] = []
+    screens: list[CompositeScreen] = []
     display = cfg.display
     if cfg.views:
         for view in cfg.views:

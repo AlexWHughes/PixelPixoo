@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import httpx
 from PIL import Image
@@ -12,22 +12,25 @@ from PIL import Image
 from pixelpixoo.cache import TtlCache
 from pixelpixoo.config import F1_SESSION_IDS, F1Config
 from pixelpixoo.renderer import (
-    BLACK,
     CYAN,
     ORANGE,
     RED,
     WHITE,
     YELLOW,
+    begin_screen,
     draw_centered,
-    draw_label_bar,
+    draw_hero,
     draw_text,
-    fit_scale,
-    new_canvas,
     text_width,
 )
 from pixelpixoo.screens.base import BaseScreen
 from pixelpixoo.theme import Theme, theme_for
-from pixelpixoo.timeutil import format_remaining, parse_session_datetime
+from pixelpixoo.timeutil import (
+    parse_session_datetime,
+    session_countdown,
+    when_short,
+    when_time,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -90,10 +93,7 @@ def race_title(name: str, max_len: int = 12) -> str:
     raw = " ".join(raw.split())
     base = raw.replace("GRAND PRIX", " ").replace(" GP", " ").replace("GP", " ")
     base = " ".join(base.split()).strip()
-    if not base:
-        title = "GP"
-    else:
-        title = f"{base} GP"
+    title = "GP" if not base else f"{base} GP"
     if len(title) <= max_len:
         return title
     # Keep the GP suffix; truncate the place name
@@ -105,11 +105,7 @@ def _parse_session_dt(block: dict) -> datetime | None:
     return parse_session_datetime(str(block.get("date") or ""), block.get("time"))
 
 
-def _fetch(client: httpx.Client) -> NextRace:
-    cached = _race_cache.get("next", _F1_TTL_SEC)
-    if cached is not None:
-        return cached
-
+def _load_next_race(client: httpx.Client) -> NextRace:
     response = client.get(JOLPICA_NEXT)
     response.raise_for_status()
     races = response.json()["MRData"]["RaceTable"]["Races"]
@@ -135,40 +131,31 @@ def _fetch(client: httpx.Client) -> NextRace:
             continue
         sessions.append(SessionEvent(session_id=sid, label=label, start=start))
     sessions.sort(key=lambda s: s.start)
-    result = NextRace(
+    return NextRace(
         race_name=str(race["raceName"]),
         circuit=str(circuit["circuitName"]),
         country=str(circuit["Location"]["country"]),
         start=race_start,
         sessions=sessions,
     )
-    _race_cache.set("next", result)
-    return result
 
 
-def _countdown(start: datetime) -> str:
-    now = datetime.now(timezone.utc)
-    seconds = (start - now).total_seconds()
-    return format_remaining(seconds, zero_label="LIVE", pad_hours=False)
+def fetch_next_race(client: httpx.Client) -> NextRace:
+    """Fetch (or return cached) next race weekend from Jolpica."""
+    return _race_cache.get_or_fetch(
+        "next",
+        _F1_TTL_SEC,
+        lambda: _load_next_race(client),
+    )
 
 
-def _when_short(start: datetime) -> str:
-    """Compact local date/time that stays readable on a 64px tile."""
-    local = start.astimezone()
-    return local.strftime("%d %b").upper() + local.strftime(" %H:%M")
-
-
-def _when_date(start: datetime) -> str:
-    return start.astimezone().strftime("%d %b").upper()
-
-
-def _when_time(start: datetime) -> str:
-    return start.astimezone().strftime("%H:%M")
+# Back-compat alias for internal/screen callers
+_fetch = fetch_next_race
 
 
 def filter_sessions(race: NextRace, cfg: F1Config) -> list[SessionEvent]:
     allowed = {s for s in cfg.sessions if s in F1_SESSION_IDS}
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     upcoming = [
         s for s in race.sessions if s.session_id in allowed and s.start >= now
     ]
@@ -200,16 +187,12 @@ class F1Screen(BaseScreen):
     def _paint(self, race: NextRace) -> Image.Image:
         t = self.theme
         cfg = self.cfg
-        img = new_canvas(BLACK)
         header = (
             race_title(race.race_name, 12 if t.use_tiny_font else 10)
             if cfg.show_race_name
             else "F1"
         )
-        draw_label_bar(
-            img, header, RED, height=t.header_h, tiny=t.use_tiny_font
-        )
-        y = t.header_h + 2
+        img, y = begin_screen(t, header, RED)
         sessions = filter_sessions(race, cfg)
 
         if cfg.show_country:
@@ -231,7 +214,7 @@ class F1Screen(BaseScreen):
             for sess in sessions[:max_rows]:
                 left = sess.label
                 if cfg.show_countdown:
-                    left = f"{sess.label} {_countdown(sess.start)}"
+                    left = f"{sess.label} {session_countdown(sess.start)}"
                 draw_text(
                     img,
                     left,
@@ -242,7 +225,7 @@ class F1Screen(BaseScreen):
                     tiny=t.use_tiny_font,
                 )
                 if cfg.show_datetime:
-                    when = _when_time(sess.start)
+                    when = when_time(sess.start)
                     wx = 62 - text_width(when, tiny=t.use_tiny_font, spacing=t.spacing)
                     if wx > text_width(left, tiny=t.use_tiny_font, spacing=t.spacing) + 4:
                         draw_text(
@@ -270,17 +253,12 @@ class F1Screen(BaseScreen):
         y += t.body_h + t.line_gap
 
         if cfg.show_countdown:
-            cd = _countdown(sess.start)
-            scale = fit_scale(cd, 60, prefer=t.hero, tiny=t.use_tiny_font)
-            draw_centered(
-                img, cd, y, RED, scale=scale, tiny=t.use_tiny_font, spacing=t.spacing
-            )
-            y += (7 * scale if not t.use_tiny_font else 5) + t.line_gap
+            y = draw_hero(img, session_countdown(sess.start), y, RED, t)
 
         if cfg.show_datetime:
-            when = _when_short(sess.start)
+            when = when_short(sess.start)
             if text_width(when, tiny=t.use_tiny_font, spacing=t.spacing) > 60:
-                when = _when_time(sess.start)
+                when = when_time(sess.start)
             if y + t.body_h <= 62:
                 draw_centered(
                     img, when, y, WHITE, tiny=t.use_tiny_font, spacing=t.spacing

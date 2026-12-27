@@ -3,10 +3,8 @@
 from __future__ import annotations
 
 import logging
-import time
 from dataclasses import dataclass, field
 from datetime import date, datetime
-from zoneinfo import ZoneInfo
 
 import httpx
 from PIL import Image, ImageDraw
@@ -28,9 +26,10 @@ from pixelpixoo.renderer import (
     new_canvas,
     set_pixel,
 )
-from pixelpixoo.schedule import WEEKDAYS_LONG, WEEKDAYS_TITLE
+from pixelpixoo.schedule import DEFAULT_TZ, WEEKDAYS_LONG, WEEKDAYS_TITLE
 from pixelpixoo.screens.base import BaseScreen
 from pixelpixoo.theme import Theme, theme_for
+from pixelpixoo.timeutil import local_today
 
 logger = logging.getLogger(__name__)
 
@@ -68,6 +67,41 @@ def _cache_key(cfg: WeatherConfig) -> str:
     )
 
 
+def _daily_rain_chance(
+    means: list[float | int | None],
+    maxes: list[float | int | None],
+    index: int,
+) -> int | None:
+    """Prefer daily mean POP; fall back to max when mean is unavailable."""
+    if index < len(means) and means[index] is not None:
+        return round(float(means[index]))
+    if index < len(maxes) and maxes[index] is not None:
+        return round(float(maxes[index]))
+    return None
+
+
+def upcoming_forecast_days(
+    forecast: list[DayForecast],
+    today: date,
+    *,
+    show_current: bool,
+) -> list[DayForecast]:
+    """Upcoming daily rows — skip today when current conditions are shown."""
+    days = [d for d in forecast if not show_current or d.day > today]
+    if days:
+        return days
+    if show_current:
+        return []
+    if len(forecast) > 1:
+        return forecast[1:]
+    return forecast
+
+
+def _forecast_today(now: datetime, tz_name: str) -> date:
+    """Map an instant to a calendar date in the configured weather timezone."""
+    return local_today(tz_name, now=now, fallback=DEFAULT_TZ)
+
+
 def _parse_payload(data: dict) -> WeatherData:
     current = data["current"]
     daily = data["daily"]
@@ -76,11 +110,10 @@ def _parse_payload(data: dict) -> WeatherData:
     highs = daily.get("temperature_2m_max") or []
     lows = daily.get("temperature_2m_min") or []
     codes = daily.get("weather_code") or []
-    rains = daily.get("precipitation_probability_max") or []
+    rains_mean = daily.get("precipitation_probability_mean") or []
+    rains_max = daily.get("precipitation_probability_max") or []
     for i, day_str in enumerate(dates):
-        rain = None
-        if i < len(rains) and rains[i] is not None:
-            rain = int(round(float(rains[i])))
+        rain = _daily_rain_chance(rains_mean, rains_max, i)
         forecast.append(
             DayForecast(
                 day=date.fromisoformat(str(day_str)[:10]),
@@ -103,11 +136,6 @@ def _parse_payload(data: dict) -> WeatherData:
 
 def _fetch(cfg: WeatherConfig, client: httpx.Client) -> WeatherData:
     key = _cache_key(cfg)
-    fresh = _weather_cache.get(key, _WEATHER_TTL_SEC)
-    if fresh is not None:
-        return fresh
-
-    entry = _weather_cache.get_entry(key)
     days = max(1, min(7, cfg.forecast_days))
     params = {
         "latitude": cfg.latitude,
@@ -115,28 +143,30 @@ def _fetch(cfg: WeatherConfig, client: httpx.Client) -> WeatherData:
         "current": "temperature_2m,weather_code",
         "daily": (
             "temperature_2m_max,temperature_2m_min,weather_code,"
-            "precipitation_probability_max"
+            "precipitation_probability_mean,precipitation_probability_max"
         ),
         "timezone": cfg.timezone,
         "forecast_days": days,
     }
-    try:
+
+    def _load() -> WeatherData:
         response = client.get(OPEN_METEO_URL, params=params)
         response.raise_for_status()
-        weather = _parse_payload(response.json())
-    except Exception as exc:
-        if entry is not None:
-            age = int(time.monotonic() - entry[0])
-            logger.warning(
-                "Weather fetch failed (%s); using cached data (%ds old)",
-                exc,
-                age,
-            )
-            return entry[1]
-        raise
+        return _parse_payload(response.json())
 
-    _weather_cache.set(key, weather)
-    return weather
+    def _on_stale(exc: BaseException, age: int) -> None:
+        logger.warning(
+            "Weather fetch failed (%s); using cached data (%ds old)",
+            exc,
+            age,
+        )
+
+    return _weather_cache.get_or_fetch(
+        key,
+        _WEATHER_TTL_SEC,
+        _load,
+        on_stale_error=_on_stale,
+    )
 
 
 def _code_label(code: int) -> str:
@@ -176,9 +206,8 @@ def _weekday(d: date) -> str:
 
 def _ordinal(day: int) -> str:
     if 10 <= day % 100 <= 20:
-        suffix = "th"
-    else:
-        suffix = {1: "st", 2: "nd", 3: "rd"}.get(day % 10, "th")
+        return f"{day}th"
+    suffix = {1: "st", 2: "nd", 3: "rd"}.get(day % 10, "th")
     return f"{day}{suffix}"
 
 
@@ -273,7 +302,7 @@ class WeatherScreen(BaseScreen):
         data = _fetch(self.cfg, self._client)
         return self._paint(data)
 
-    def _paint(self, data: WeatherData) -> Image.Image:
+    def _paint(self, data: WeatherData, *, now: datetime | None = None) -> Image.Image:
         t = self.theme
         img = new_canvas(BLACK)
         draw_label_bar(
@@ -288,7 +317,7 @@ class WeatherScreen(BaseScreen):
         if self.cfg.show_current:
             if t.text_scale in ("normal", "large") and not self.cfg.show_forecast:
                 _draw_icon(img, data.weather_code, 4, t.header_h + 4)
-                temp = f"{int(round(data.temperature))}°"
+                temp = f"{round(data.temperature)}°"
                 scale = fit_scale(temp, 34, prefer=t.hero, tiny=t.use_tiny_font)
                 draw_text(
                     img,
@@ -309,7 +338,7 @@ class WeatherScreen(BaseScreen):
                     spacing=t.spacing,
                     tiny=t.use_tiny_font,
                 )
-                hi_lo = f"H{int(round(data.high))} L{int(round(data.low))}"
+                hi_lo = f"H{round(data.high)} L{round(data.low)}"
                 draw_centered(
                     img,
                     hi_lo,
@@ -320,7 +349,7 @@ class WeatherScreen(BaseScreen):
                 )
                 return img
 
-            temp = f"{int(round(data.temperature))}° {_code_short(data.weather_code)}"
+            temp = f"{round(data.temperature)}° {_code_short(data.weather_code)}"
             draw_text(
                 img,
                 temp,
@@ -332,7 +361,7 @@ class WeatherScreen(BaseScreen):
                 tiny=t.use_tiny_font,
             )
             y += t.hero_h + t.line_gap
-            hi_lo = f"H{int(round(data.high))} L{int(round(data.low))}"
+            hi_lo = f"H{round(data.high)} L{round(data.low)}"
             draw_text(
                 img,
                 hi_lo,
@@ -345,24 +374,20 @@ class WeatherScreen(BaseScreen):
             y += t.body_h + t.line_gap + 1
 
         if self.cfg.show_forecast and data.forecast:
-            # Skip today if we already showed current; show upcoming days
-            try:
-                today = datetime.now(ZoneInfo(self.cfg.timezone)).date()
-            except Exception:
-                today = datetime.now().date()
-            days = [
-                d
-                for d in data.forecast
-                if not self.cfg.show_current or d.day > today
-            ]
-            if not days:
-                days = data.forecast[1:] if len(data.forecast) > 1 else data.forecast
+            today = _forecast_today(now, self.cfg.timezone) if now is not None else local_today(
+                self.cfg.timezone, fallback=DEFAULT_TZ
+            )
+            days = upcoming_forecast_days(
+                data.forecast,
+                today,
+                show_current=self.cfg.show_current,
+            )
             line_h = t.body_h + t.line_gap
             max_rows = max(1, (62 - y) // max(1, line_h))
             for day in days[:max_rows]:
                 row = (
                     f"{_weekday(day.day)} "
-                    f"{int(round(day.high))}/{int(round(day.low))} "
+                    f"{round(day.high)}/{round(day.low)} "
                     f"{_code_short(day.weather_code)}"
                 )
                 draw_text(
